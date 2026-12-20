@@ -16,13 +16,13 @@
             // Slower path to not break formatting strings by removing their digits or break HTML tags
             if (EscapeHelpers.MayNeedEscaping(value))
             {
-                char[] array = [.. value];
+                char[] array = value.ToCharArray();
 
                 for (int i = 0; i < array.Length; i++)
                 {
-                    char ch = array[i];
-
-                    if (EscapeHelpers.ShouldTransform(array, ch, ref i))
+                    // The original string is used to find the text to skip as only
+                    // characters before the current index are modified in the array.
+                    if (EscapeHelpers.ShouldTransform(value, value[i], ref i))
                     {
                         array[i] = '_';
                     }

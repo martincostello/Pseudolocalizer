@@ -1,6 +1,7 @@
 ﻿namespace PseudoLocalizer.Core.Tests
 {
     using System.IO;
+    using System.Text;
     using NUnit.Framework;
 
     [TestFixture]
@@ -147,6 +148,65 @@
 
             // Plain text entry should also be transformed
             Assert.That(transformed, Does.Contain("<target>"), "There should be target elements.");
+        }
+
+        [Test]
+        public void ShouldPreserveInlineElementsWhenTheirOrderIsChangedByTheTransformation()
+        {
+            const string Input =
+                "<xliff xmlns=\"urn:oasis:names:tc:xliff:document:1.2\" version=\"1.2\">" +
+                "<file source-language=\"en\" target-language=\"de\" datatype=\"plaintext\" original=\"x\"><body>" +
+                "<trans-unit id=\"1\"><source>Hello <x id=\"a\"/> world {0} <g id=\"b\">inner</g>!</source><target state=\"new\">old</target></trans-unit>" +
+                "</body></file></xliff>";
+
+            var processor = new XlfProcessor();
+            processor.TransformString += (_, e) => e.Value = Mirror.Instance.Transform(e.Value);
+
+            string transformed = Transform(processor, Input);
+
+            Assert.That(
+                transformed,
+                Does.Contain("<target state=\"translated\">!<g id=\"b\">inner</g> {0} dlrow <x id=\"a\" /> olleH</target>"));
+        }
+
+        [Test]
+        public void ShouldTransformDocumentsOfDifferentVersionsWithTheSameProcessor()
+        {
+            const string Xlf12 =
+                "<xliff xmlns=\"urn:oasis:names:tc:xliff:document:1.2\" version=\"1.2\">" +
+                "<file source-language=\"en\" target-language=\"de\" datatype=\"plaintext\" original=\"x\"><body>" +
+                "<trans-unit id=\"1\"><note>A note</note><source>One</source><target>Eins</target></trans-unit>" +
+                "</body></file></xliff>";
+
+            const string Xlf20 =
+                "<xliff xmlns=\"urn:oasis:names:tc:xliff:document:2.0\" version=\"2.0\" srcLang=\"en\" trgLang=\"de\">" +
+                "<file id=\"f\"><unit id=\"1\"><notes><note>A note</note></notes>" +
+                "<segment><source>Two</source><target>Zwei</target></segment>" +
+                "</unit></file></xliff>";
+
+            var processor = new XlfProcessor();
+            processor.TransformString += (_, e) => e.Value = Brackets.Instance.Transform(e.Value);
+
+            for (int i = 0; i < 2; i++)
+            {
+                string transformed12 = Transform(processor, Xlf12);
+                string transformed20 = Transform(processor, Xlf20);
+
+                Assert.That(transformed12, Does.Contain("<note>A note</note><source>One</source><target>[One]</target>"));
+                Assert.That(transformed12, Does.Contain("target-language=\"qps-Ploc\""));
+                Assert.That(transformed20, Does.Contain("<segment><source>Two</source><target>[Two]</target></segment>"));
+                Assert.That(transformed20, Does.Contain("trgLang=\"qps-Ploc\""));
+            }
+        }
+
+        private static string Transform(XlfProcessor processor, string xml)
+        {
+            using var inputStream = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+            using var outputStream = new MemoryStream();
+
+            processor.Transform(inputStream, outputStream);
+
+            return Encoding.UTF8.GetString(outputStream.ToArray());
         }
 
         private static void DeleteOutputFile()

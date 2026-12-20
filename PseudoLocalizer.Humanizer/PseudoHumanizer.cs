@@ -8,6 +8,17 @@ namespace PseudoLocalizer.Humanizer
     /// </summary>
     public class PseudoHumanizer : ITransformer
     {
+        private const int ExtraLengthOption = 1;
+        private const int AccentsOption = 2;
+        private const int BracketsOption = 4;
+        private const int MirrorOption = 8;
+        private const int UnderscoresOption = 16;
+
+        // The transformers used are all immutable singletons, so the pipeline for each
+        // combination of options is cached and shared, rather than creating a new one
+        // every time a string is transformed when the configuration is not frozen.
+        private static readonly ITransformer[] Pipelines = new ITransformer[32];
+
         /// <summary>
         /// Initializes a new instance of the <see cref="PseudoHumanizer"/> class
         /// using the default base locale and pseudo-locale.
@@ -148,29 +159,70 @@ namespace PseudoLocalizer.Humanizer
 
         private ITransformer CreateTransformer()
         {
-            var transformers = new List<ITransformer>();
+            int options = 0;
 
             if (EnableExtraLength || UseDefaultOptions)
             {
-                transformers.Add(ExtraLength.Instance);
+                options |= ExtraLengthOption;
             }
 
             if (EnableAccents || UseDefaultOptions)
             {
-                transformers.Add(Accents.Instance);
+                options |= AccentsOption;
             }
 
             if (EnableBrackets || UseDefaultOptions)
             {
-                transformers.Add(Brackets.Instance);
+                options |= BracketsOption;
             }
 
             if (EnableMirror)
             {
-                transformers.Add(Mirror.Instance);
+                options |= MirrorOption;
             }
 
             if (EnableUnderscores)
+            {
+                options |= UnderscoresOption;
+            }
+
+            // A race to create the pipeline is benign as any instance created is equivalent
+            var pipeline = Volatile.Read(ref Pipelines[options]);
+
+            if (pipeline == null)
+            {
+                pipeline = CreatePipeline(options);
+                Volatile.Write(ref Pipelines[options], pipeline);
+            }
+
+            return pipeline;
+        }
+
+        private static Pipeline CreatePipeline(int options)
+        {
+            var transformers = new List<ITransformer>(5);
+
+            if ((options & ExtraLengthOption) != 0)
+            {
+                transformers.Add(ExtraLength.Instance);
+            }
+
+            if ((options & AccentsOption) != 0)
+            {
+                transformers.Add(Accents.Instance);
+            }
+
+            if ((options & BracketsOption) != 0)
+            {
+                transformers.Add(Brackets.Instance);
+            }
+
+            if ((options & MirrorOption) != 0)
+            {
+                transformers.Add(Mirror.Instance);
+            }
+
+            if ((options & UnderscoresOption) != 0)
             {
                 transformers.Add(Underscores.Instance);
             }

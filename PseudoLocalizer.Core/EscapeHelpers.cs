@@ -13,48 +13,48 @@
 
         internal static bool MayNeedEscaping(string value)
         {
-            return (value.Contains('{') && value.Contains('}')) ||
-                   (value.Contains('<') && value.Contains('>'));
+            return (value.IndexOf('{') >= 0 && value.IndexOf('}') >= 0) ||
+                   (value.IndexOf('<') >= 0 && value.IndexOf('>') >= 0);
         }
 
-        internal static bool ShouldTransform(char[] array, char ch, ref int i)
-            => ShouldTransform(array, ch, ref i, out var _);
+        internal static bool ShouldTransform(string value, char ch, ref int i)
+            => ShouldTransform(value, ch, ref i, out var _);
 
-        internal static bool ShouldTransform(char[] array, char ch, ref int i, out TextType textType)
+        internal static bool ShouldTransform(string value, char ch, ref int i, out TextType textType)
         {
             // Are we at the start of a potential placeholder (e.g. "{?...}")
-            if (ch == '{' && i < array.Length - 2)
+            if (ch == '{' && i < value.Length - 2)
             {
                 int j = i;
 
-                while (j < array.Length - 1 && char.IsDigit(array[++j]))
+                while (j < value.Length - 1 && char.IsDigit(value[++j]))
                 {
                     // Consume all the digits
                 }
 
-                if (array[j] == ':')
+                if (value[j] == ':')
                 {
-                    while (j < array.Length - 1 && array[++j] != '}')
+                    while (j < value.Length - 1 && value[++j] != '}')
                     {
                         // Consume all of any format specifier (e.g. "{0:yyyy}" for a DateTime)
                     }
                 }
 
-                if (array[j] == '}')
+                if (value[j] == '}')
                 {
                     i = j;
                     textType = TextType.Format;
                     return false;
                 }
             }
-            else if (ch == '<' && i < array.Length - 2)
+            else if (ch == '<' && i < value.Length - 2)
             {
                 // Are we at the start of a potential HTML tag (e.g. "<a/>")
                 int j = i;
 
                 textType = TextType.HtmlSelfClosing;
 
-                char next = array[i + 1];
+                char next = value[i + 1];
 
                 if ((next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || next == '/')
                 {
@@ -63,17 +63,17 @@
                         textType = TextType.HtmlEnd;
                     }
 
-                    while (j < array.Length - 1 && array[++j] != '>')
+                    while (j < value.Length - 1 && value[++j] != '>')
                     {
                         // Consume all of the tag
                     }
 
-                    if (textType != TextType.HtmlEnd && array[j - 1] != '/')
+                    if (textType != TextType.HtmlEnd && value[j - 1] != '/')
                     {
                         textType = TextType.HtmlStart;
                     }
 
-                    if (array[j] == '>')
+                    if (value[j] == '>')
                     {
                         i = j;
                         return false;

@@ -1,9 +1,6 @@
 ﻿namespace PseudoLocalizer.Core
 {
     using System;
-    using System.Collections.Generic;
-    using System.Linq;
-    using System.Text;
 
     /// <summary>
     /// A transform which makes all words approximately one third longer. This class cannot be inherited.
@@ -59,64 +56,70 @@
         /// <inheritdoc />
         public string Transform(string value)
         {
-            IEnumerable<string> words;
-
-            // Slower path to not break formatting strings by removing their digits or break HTML tags
-            if (EscapeHelpers.MayNeedEscaping(value))
+            if (value.Length == 0)
             {
-                char[] src = [.. value];
+                return value;
+            }
 
-                var builder = new StringBuilder(value.Length * 2);
-                var current = new StringBuilder(value.Length);
+            // Words are delimited by spaces and, if the string contains any,
+            // by format placeholders and HTML tags, which are copied verbatim.
+            // The slower path is to not break formatting strings by removing
+            // their digits or break HTML tags.
+            bool mayNeedEscaping = EscapeHelpers.MayNeedEscaping(value);
 
-                for (int i = 0; i < value.Length; i++)
+            // Each word grows by at most one character for each character it contains
+            char[] buffer = new char[value.Length * 2];
+            int length = 0;
+            int wordLength = 0;
+
+            for (int i = 0; i < value.Length; i++)
+            {
+                char ch = value[i];
+                int indexBefore = i;
+
+                if (!mayNeedEscaping || EscapeHelpers.ShouldTransform(value, ch, ref i))
                 {
-                    char ch = value[i];
-                    int indexBefore = i;
-
-                    if (EscapeHelpers.ShouldTransform(src, ch, ref i))
+                    if (ch == ' ')
                     {
-                        current.Append(ch);
+                        length = Lengthen(buffer, length, wordLength);
+                        wordLength = 0;
                     }
                     else
                     {
-                        // Transformation should be skipped due to formatting placeholder or HTML
-                        if (current.Length > 0)
-                        {
-                            builder.Append(Lengthen(current));
-                            current.Clear();
-                        }
-
-                        // Add the skipped range
-                        for (int j = indexBefore; j < i + 1; j++)
-                        {
-                            builder.Append(value[j]);
-                        }
+                        wordLength++;
                     }
-                }
 
-                if (current.Length > 0)
+                    buffer[length++] = ch;
+                }
+                else
                 {
-                    builder.Append(Lengthen(current));
+                    // Transformation should be skipped due to formatting placeholder or HTML
+                    length = Lengthen(buffer, length, wordLength);
+                    wordLength = 0;
+
+                    // Add the skipped range
+                    int count = i + 1 - indexBefore;
+                    value.CopyTo(indexBefore, buffer, length, count);
+                    length += count;
                 }
-
-                return builder.ToString();
-            }
-            else
-            {
-                words = value.Split(' ').Select(Lengthen);
             }
 
-            return string.Join(" ", words);
+            length = Lengthen(buffer, length, wordLength);
+
+            return new string(buffer, 0, length);
         }
 
-        private string Lengthen(StringBuilder builder)
-            => string.Join(" ", builder.ToString().Split(' ').Select(Lengthen));
-
-        private string Lengthen(string word)
+        private int Lengthen(char[] buffer, int index, int wordLength)
         {
-            var count = (word.Length + 2) / 3;
-            return word + new string(_lengthenChar, count);
+            int count = (wordLength + 2) / 3;
+            char ch = _lengthenChar;
+
+            for (int i = 0; i < count; i++)
+            {
+                buffer[index++] = ch;
+            }
+
+            return index;
         }
     }
 }

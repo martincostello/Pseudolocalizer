@@ -23,6 +23,64 @@
         }
 
         [Test]
+        [TestCase("hello", "helloxx")]
+        [TestCase("a  b", "ax  bx")]
+        [TestCase(" a ", " ax ")]
+        [TestCase("Hello, {0}!", "Hello,xx {0}!x")]
+        [TestCase("Hi <em>{0}</em>, click <a href=\"{1}\">here</a>.", "Hix <em>{0}</em>,x clickxx <a href=\"{1}\">herexx</a>.x")]
+        public void TestExtraLengthLengthensEachWord(string value, string expected)
+        {
+            Assert.That(ExtraLength.Instance.Transform(value), Is.EqualTo(expected));
+        }
+
+        [Test]
+        [TestCase("Hi <em>{0}</em>, click <a href=\"{1}\">here</a>.", ".<a href=\"{1}\">ereh</a> kcilc ,<em>{0}</em> iH")]
+        [TestCase("a <br/> b <i>c{0}d</i> e", "e <i>d{0}c</i> b <br/> a")]
+        [TestCase("{0} and {1}", "{1} dna {0}")]
+        public void TestMirrorPreservesFormatStringsAndHtml(string value, string expected)
+        {
+            Assert.That(Mirror.Instance.Transform(value), Is.EqualTo(expected));
+        }
+
+        [Test]
+        [TestCase("")]
+        [TestCase("{0}")]
+        [TestCase("<b>")]
+        public void TestMirrorLongString(string suffix)
+        {
+            string value = "(" + new string('a', 10_000) + "b" + suffix;
+            string expected = suffix + "b" + new string('a', 10_000) + ")";
+
+            // An unclosed HTML tag is not included in the output
+            if (suffix == "<b>")
+            {
+                expected = expected.Substring(suffix.Length);
+            }
+
+            Assert.That(Mirror.Instance.Transform(value), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void TestAccentsCustomReplacementsDoNotAffectOtherInstances()
+        {
+            const string Value = "ab\u00e9 {0}";
+
+            var custom = new Accents()
+                .AddReplacement('a', '@')
+                .AddReplacement('\u00e9', 'E');
+
+            Assert.That(custom.Transform(Value), Is.EqualTo("@\u0180E\u2003{0}"));
+            Assert.That(Accents.Instance.Transform(Value), Is.EqualTo("\u00e5\u0180\u00e9\u2003{0}"));
+            Assert.That(new Accents().Transform(Value), Is.EqualTo("\u00e5\u0180\u00e9\u2003{0}"));
+        }
+
+        [Test]
+        public void TestAccentsSingletonIsReadOnly()
+        {
+            Assert.That(() => Accents.Instance.AddReplacement('a', '@'), Throws.InvalidOperationException);
+        }
+
+        [Test]
         [TestCase("", "[]")]
         [TestCase("hello", "[hello]")]
         [TestCase("The quick brown fox bla bla bla.", "[The quick brown fox bla bla bla.]")]
