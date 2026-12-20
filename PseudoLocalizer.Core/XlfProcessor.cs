@@ -1,7 +1,9 @@
 ﻿namespace PseudoLocalizer.Core
 {
     using System;
-    using System.Collections.Concurrent;
+    using System.Collections.Generic;
+    using System.Runtime.CompilerServices;
+    using System.Text;
     using System.Xml;
 
     /// <summary>
@@ -9,7 +11,13 @@
     /// </summary>
     public sealed class XlfProcessor : XmlProcessor
     {
-        private readonly ConcurrentDictionary<XmlDocument, Version> _versionCache = new();
+        // Use a high base index for the placeholders used for inline elements
+        // to avoid collisions with real format strings in the text.
+        private const int PlaceholderBase = 10_000;
+
+        // The versions are held weakly so that the processor does not keep every
+        // document it has ever processed, and all of their nodes, alive in memory.
+        private readonly ConditionalWeakTable<XmlDocument, Version> _versionCache = new();
 
         /// <summary>
         /// Initializes a new instance of the <see cref="XlfProcessor"/> class.
@@ -113,11 +121,11 @@
 
             if (version.Major == 1)
             {
-                return Visit10(node, nsmgr);
+                return Visit10(node);
             }
             else if (version.Major == 2)
             {
-                return Visit20(node, nsmgr);
+                return Visit20(node);
             }
             else
             {
@@ -126,42 +134,77 @@
         }
 
         private Version GetXliffVersion(XmlDocument document)
-        {
-            if (_versionCache.TryGetValue(document, out Version version))
-            {
-                return version;
-            }
+            => _versionCache.GetValue(document, ParseXliffVersion);
 
+        private static Version ParseXliffVersion(XmlDocument document)
+        {
             var versionString = document.DocumentElement.Attributes["version"]?.Value ?? string.Empty;
 
-            if (!Version.TryParse(versionString, out version))
+            if (!Version.TryParse(versionString, out Version version))
             {
                 version = new Version(1, 0);
             }
 
-            _versionCache[document] = version;
-
             return version;
         }
 
-        private bool Visit10(XmlNode node, XmlNamespaceManager nsmgr)
+        private bool Visit10(XmlNode node)
         {
-            var source = node.SelectSingleNode("x:source", nsmgr);
+            // Equivalent to the XPath queries "x:source" and "x:target", but without the
+            // cost of parsing and evaluating two XPath expressions for every translation unit.
+            string namespaceUri = node.OwnerDocument.DocumentElement.NamespaceURI;
 
             return TransformSourceToTarget(
-                source,
-                node.SelectSingleNode("x:target", nsmgr),
+                FindChildElement(node, "source", namespaceUri),
+                FindChildElement(node, "target", namespaceUri),
                 node);
         }
 
-        private bool Visit20(XmlNode node, XmlNamespaceManager nsmgr)
+        private bool Visit20(XmlNode node)
         {
-            var source = node.SelectSingleNode("x:segment/x:source", nsmgr);
+            // Equivalent to the XPath queries "x:segment/x:source" and "x:segment/x:target", but
+            // without the cost of parsing and evaluating two XPath expressions for every unit.
+            string namespaceUri = node.OwnerDocument.DocumentElement.NamespaceURI;
 
             return TransformSourceToTarget(
-                source,
-                node.SelectSingleNode("x:segment/x:target", nsmgr),
+                FindSegmentChildElement(node, "source", namespaceUri),
+                FindSegmentChildElement(node, "target", namespaceUri),
                 node);
+        }
+
+        private static XmlNode FindChildElement(XmlNode parent, string localName, string namespaceUri)
+        {
+            for (var child = parent.FirstChild; child != null; child = child.NextSibling)
+            {
+                if (child.NodeType == XmlNodeType.Element &&
+                    string.Equals(child.LocalName, localName, StringComparison.Ordinal) &&
+                    string.Equals(child.NamespaceURI, namespaceUri, StringComparison.Ordinal))
+                {
+                    return child;
+                }
+            }
+
+            return null;
+        }
+
+        private static XmlNode FindSegmentChildElement(XmlNode unit, string localName, string namespaceUri)
+        {
+            for (var child = unit.FirstChild; child != null; child = child.NextSibling)
+            {
+                if (child.NodeType == XmlNodeType.Element &&
+                    string.Equals(child.LocalName, "segment", StringComparison.Ordinal) &&
+                    string.Equals(child.NamespaceURI, namespaceUri, StringComparison.Ordinal))
+                {
+                    var result = FindChildElement(child, localName, namespaceUri);
+
+                    if (result != null)
+                    {
+                        return result;
+                    }
+                }
+            }
+
+            return null;
         }
 
         private static XmlElement CreateTargetElement(XmlNode parent)
@@ -170,6 +213,52 @@
             var newTarget = document.CreateElement("target", document.DocumentElement.NamespaceURI);
             parent.AppendChild(newTarget);
             return newTarget;
+        }
+
+        private static bool IsText(XmlNode node)
+            => node.NodeType == XmlNodeType.Text || node.NodeType == XmlNodeType.SignificantWhitespace;
+
+        private static bool TryParsePlaceholder(string value, int index, int count, out int inlineIndex, out int length)
+        {
+            // Matches "{N}" at the specified index where N is the canonical decimal
+            // representation of an integer in the range used for the inline elements.
+            const int MaxDigits = 10;
+
+            inlineIndex = -1;
+            length = 0;
+
+            long number = 0;
+            int i = index + 1;
+
+            for (; i < value.Length && i - index <= MaxDigits; i++)
+            {
+                char ch = value[i];
+
+                if (ch < '0' || ch > '9')
+                {
+                    break;
+                }
+
+                number = (number * 10) + (ch - '0');
+            }
+
+            // The base index is not zero, so a placeholder never has a leading zero
+            if (i == index + 1 || i >= value.Length || value[i] != '}' || value[index + 1] == '0')
+            {
+                return false;
+            }
+
+            number -= PlaceholderBase;
+
+            if (number < 0 || number >= count)
+            {
+                return false;
+            }
+
+            inlineIndex = (int)number;
+            length = i + 1 - index;
+
+            return true;
         }
 
         private bool TransformSourceToTarget(
@@ -183,17 +272,18 @@
             }
 
             // Collect inline (non-text) child nodes
-            var inlineNodes = new System.Collections.Generic.List<XmlNode>();
+            List<XmlNode> inlineNodes = null;
 
-            foreach (XmlNode child in source.ChildNodes)
+            for (var child = source.FirstChild; child != null; child = child.NextSibling)
             {
-                if (child.NodeType != XmlNodeType.Text && child.NodeType != XmlNodeType.SignificantWhitespace)
+                if (!IsText(child))
                 {
+                    inlineNodes ??= new List<XmlNode>();
                     inlineNodes.Add(child);
                 }
             }
 
-            if (inlineNodes.Count > 0)
+            if (inlineNodes != null)
             {
                 return TransformWithInlineElements(source, existingTarget, targetParent, inlineNodes);
             }
@@ -225,27 +315,24 @@
             XmlNode source,
             XmlNode existingTarget,
             XmlNode targetParent,
-            System.Collections.Generic.List<XmlNode> inlineNodes)
+            List<XmlNode> inlineNodes)
         {
             var document = source.OwnerDocument;
 
             // Build a combined string with format-string placeholders for inline elements.
             // Placeholders use {N} syntax which EscapeHelpers preserves through all transforms.
-            // Use a high base index to avoid collision with real format strings in the text.
-            const int PlaceholderBase = 10_000;
-
-            var combined = new System.Text.StringBuilder();
+            var combined = new StringBuilder();
             int inlineIndex = 0;
 
-            foreach (XmlNode child in source.ChildNodes)
+            for (var child = source.FirstChild; child != null; child = child.NextSibling)
             {
-                if (child.NodeType == XmlNodeType.Text || child.NodeType == XmlNodeType.SignificantWhitespace)
+                if (IsText(child))
                 {
                     combined.Append(child.Value);
                 }
                 else
                 {
-                    combined.Append("{" + (PlaceholderBase + inlineIndex) + "}");
+                    combined.Append('{').Append(PlaceholderBase + inlineIndex).Append('}');
                     inlineIndex++;
                 }
             }
@@ -268,42 +355,32 @@
             }
 
             // Reconstruct target by splitting transformed text at placeholder positions
-            string remaining = transformedCombined;
+            // in a single pass, rather than searching for every placeholder in turn.
+            int textStart = 0;
+            int index = 0;
 
-            while (remaining.Length > 0)
+            while ((index = transformedCombined.IndexOf('{', index)) >= 0)
             {
-                int earliestPosition = -1;
-                int earliestIndex = -1;
-                string earliestPlaceholder = null;
-
-                for (int i = 0; i < inlineNodes.Count; i++)
+                if (!TryParsePlaceholder(transformedCombined, index, inlineNodes.Count, out int nodeIndex, out int length))
                 {
-                    string placeholder = "{" + (PlaceholderBase + i) + "}";
-                    int pos = remaining.IndexOf(placeholder, StringComparison.Ordinal);
-
-                    if (pos >= 0 && (earliestPosition < 0 || pos < earliestPosition))
-                    {
-                        earliestPosition = pos;
-                        earliestIndex = i;
-                        earliestPlaceholder = placeholder;
-                    }
+                    index++;
+                    continue;
                 }
 
-                if (earliestPlaceholder != null)
+                if (index > textStart)
                 {
-                    if (earliestPosition > 0)
-                    {
-                        target.AppendChild(document.CreateTextNode(remaining.Substring(0, earliestPosition)));
-                    }
+                    target.AppendChild(document.CreateTextNode(transformedCombined.Substring(textStart, index - textStart)));
+                }
 
-                    target.AppendChild(inlineNodes[earliestIndex].CloneNode(deep: true));
-                    remaining = remaining.Substring(earliestPosition + earliestPlaceholder.Length);
-                }
-                else
-                {
-                    target.AppendChild(document.CreateTextNode(remaining));
-                    break;
-                }
+                target.AppendChild(inlineNodes[nodeIndex].CloneNode(deep: true));
+
+                index += length;
+                textStart = index;
+            }
+
+            if (textStart < transformedCombined.Length)
+            {
+                target.AppendChild(document.CreateTextNode(transformedCombined.Substring(textStart)));
             }
 
             return true;

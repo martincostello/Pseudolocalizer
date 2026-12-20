@@ -1,6 +1,6 @@
 ﻿namespace PseudoLocalizer.Core
 {
-    using System.Linq;
+    using System;
     using System.Text;
 
     /// <summary>
@@ -20,23 +20,35 @@
 
         private static string MirrorFast(string value)
         {
-            var result = new StringBuilder(value.Length);
-
-            for (int i = 0; i < value.Length; i++)
+            if (value.Length == 0)
             {
-                result.Insert(0, FlipIfSpecial(value[i]));
+                return value;
             }
 
-            return result.ToString();
+            char[] result = new char[value.Length];
+
+            for (int i = 0, j = result.Length - 1; i < value.Length; i++, j--)
+            {
+                result[j] = FlipIfSpecial(value[i]);
+            }
+
+            return new string(result);
         }
 
         private static string MirrorSlow(string value)
         {
-            char[] src = [.. value];
+            // The mirrored string is built up by prepending to what has been built so far,
+            // so the buffers are filled from the end towards the start so that prepending
+            // does not need to move the existing content. The result is never longer than
+            // the input, as each character of the input is written to the output at most once.
+            char[] result = new char[value.Length];
+            int resultStart = result.Length;
 
-            var result = new StringBuilder(value.Length);
-            var current = new StringBuilder(value.Length);
-            var startTag = new StringBuilder();
+            // The inner text of the current HTML tag, which is allocated on first use
+            char[] current = null;
+            int currentStart = value.Length;
+
+            StringBuilder startTag = null;
 
             bool isInsideTag = false;
 
@@ -45,88 +57,78 @@
                 char ch = value[i];
                 int indexBefore = i;
 
-                if (EscapeHelpers.ShouldTransform(src, ch, ref i, out var textType))
+                if (EscapeHelpers.ShouldTransform(value, ch, ref i, out var textType))
                 {
                     if (isInsideTag)
                     {
                         // Build the reversed inner text of the HTML tag
-                        current.Insert(0, FlipIfSpecial(ch));
+                        current ??= new char[value.Length];
+                        current[--currentStart] = FlipIfSpecial(ch);
                     }
                     else
                     {
-                        result.Insert(0, FlipIfSpecial(ch));
+                        result[--resultStart] = FlipIfSpecial(ch);
                     }
                 }
                 else
                 {
                     // Transformation should be skipped due to formatting placeholder or HTML
+                    int count = i + 1 - indexBefore;
+
                     if (textType == EscapeHelpers.TextType.Format)
                     {
                         if (isInsideTag)
                         {
                             // Add the escaped string to the start of the
                             // inner text for the tag in left-to-right order
-                            for (int j = indexBefore, k = 0; j < i + 1; j++, k++)
-                            {
-                                current.Insert(k, value[j]);
-                            }
+                            current ??= new char[value.Length];
+                            currentStart -= count;
+                            value.CopyTo(indexBefore, current, currentStart, count);
                         }
                         else
                         {
-                            // Add the format string to the end in left-to-right order
-                            for (int j = indexBefore; j < i + 1; j++)
-                            {
-                                current.Append(value[j]);
-                            }
-
-                            // Flush to the left-hand-side of the result
-                            if (current.Length > 0)
-                            {
-                                result.Insert(0, current.ToString());
-                                current.Clear();
-                            }
+                            // Add the format string to the left-hand-side
+                            // of the result in left-to-right order
+                            resultStart -= count;
+                            value.CopyTo(indexBefore, result, resultStart, count);
                         }
                     }
                     else if (textType == EscapeHelpers.TextType.HtmlSelfClosing)
                     {
                         // Add the escaped string to the start
                         // of the result in left-to-right order
-                        for (int j = indexBefore, k = 0; j < i + 1; j++, k++)
-                        {
-                            result.Insert(k, value[j]);
-                        }
+                        resultStart -= count;
+                        value.CopyTo(indexBefore, result, resultStart, count);
                     }
                     else if (textType == EscapeHelpers.TextType.HtmlStart)
                     {
                         // Store the start tag for use once it's closed
                         isInsideTag = true;
 
-                        for (int j = indexBefore; j < i + 1; j++)
-                        {
-                            startTag.Append(value[j]);
-                        }
+                        startTag ??= new StringBuilder();
+                        startTag.Append(value, indexBefore, count);
                     }
                     else if (textType == EscapeHelpers.TextType.HtmlEnd)
                     {
-                        // Add the tag start as a prefix to the inner text
-                        current.Insert(0, startTag.ToString());
-                        startTag.Clear();
+                        // Flush the tag to the result, starting with the tag end as it is the suffix
+                        resultStart -= count;
+                        value.CopyTo(indexBefore, result, resultStart, count);
 
-                        // Add the tag end as a suffix to the inner text
-                        for (int j = indexBefore; j < i + 1; j++)
+                        // Add the inner text
+                        if (current != null)
                         {
-                            current.Append(value[j]);
+                            int innerLength = current.Length - currentStart;
+                            resultStart -= innerLength;
+                            Array.Copy(current, currentStart, result, resultStart, innerLength);
+                            currentStart = current.Length;
                         }
 
-                        // Flush the tag to the result
-                        if (current.Length > 0)
+                        // Add the tag start as a prefix to the inner text
+                        if (startTag != null && startTag.Length > 0)
                         {
-                            for (int j = current.Length - 1; j > -1; j--)
-                            {
-                                result.Insert(0, current[j]);
-                            }
-
-                            current.Clear();
+                            resultStart -= startTag.Length;
+                            startTag.CopyTo(0, result, resultStart, startTag.Length);
+                            startTag.Clear();
                         }
 
                         isInsideTag = false;
@@ -135,12 +137,14 @@
             }
 
             // Flush any remaining characters
-            if (current.Length > 0)
+            if (current != null && currentStart < current.Length)
             {
-                result.Insert(0, current.ToString());
+                int innerLength = current.Length - currentStart;
+                resultStart -= innerLength;
+                Array.Copy(current, currentStart, result, resultStart, innerLength);
             }
 
-            return result.ToString();
+            return new string(result, resultStart, result.Length - resultStart);
         }
 
         private static char FlipIfSpecial(char ch)

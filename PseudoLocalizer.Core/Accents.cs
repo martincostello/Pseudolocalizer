@@ -2,7 +2,6 @@
 {
     using System;
     using System.Collections.Generic;
-    using System.Linq;
 
     /// <summary>
     /// A transform which adds accents to all letters. This class cannot be inherited.
@@ -10,7 +9,7 @@
     public sealed class Accents : ITransformer
     {
         // Character mappings gratefully borrowed from the Google pseudolocalization-tool.
-        private readonly Dictionary<char, char> _replacements = new Dictionary<char, char>()
+        private static readonly Dictionary<char, char> DefaultReplacements = new Dictionary<char, char>()
         {
             { ' ', '\u2003' },
             { '!', '\u00a1' },
@@ -105,6 +104,18 @@
             { '~', '\u02de' },
         };
 
+        // Lookup table of the default replacements, indexed by the character to replace.
+        // All of the default replacements are for ASCII characters, so a flat array is
+        // used as it is much faster than a dictionary lookup for each character transformed.
+        private static readonly char[] DefaultTable = CreateDefaultTable();
+
+        // The lookup table for this instance. The default table is shared between
+        // all instances and is only copied if a custom replacement is added.
+        private char[] _table = DefaultTable;
+
+        // Any custom replacements for characters outside the range of the lookup table.
+        private Dictionary<char, char> _extendedReplacements;
+
         /// <summary>
         /// Initializes a new instance of the <see cref="Accents"/> class.
         /// </summary>
@@ -135,18 +146,23 @@
         /// <inheritdoc />
         public string Transform(string value)
         {
-            char[] array;
+            if (value.Length == 0)
+            {
+                return value;
+            }
+
+            char[] array = value.ToCharArray();
 
             // Slower path to not break formatting strings by removing their digits or break HTML tags
             if (EscapeHelpers.MayNeedEscaping(value))
             {
-                array = [.. value];
-
                 for (int i = 0; i < array.Length; i++)
                 {
-                    char ch = array[i];
+                    char ch = value[i];
 
-                    if (EscapeHelpers.ShouldTransform(array, ch, ref i))
+                    // The original string is used to find the text to skip as only
+                    // characters before the current index are modified in the array.
+                    if (EscapeHelpers.ShouldTransform(value, ch, ref i))
                     {
                         array[i] = Transform(ch);
                     }
@@ -154,7 +170,10 @@
             }
             else
             {
-                array = [.. value.Select(Transform)];
+                for (int i = 0; i < array.Length; i++)
+                {
+                    array[i] = Transform(array[i]);
+                }
             }
 
             return new string(array);
@@ -175,11 +194,52 @@
                 throw new InvalidOperationException($"This instance of {nameof(Accents)} is read-only.");
             }
 
-            _replacements[original] = substitute;
+            if (original < DefaultTable.Length)
+            {
+                if (ReferenceEquals(_table, DefaultTable))
+                {
+                    // Copy-on-write so that the shared defaults are never modified
+                    _table = (char[])DefaultTable.Clone();
+                }
+
+                _table[original] = substitute;
+            }
+            else
+            {
+                _extendedReplacements ??= new Dictionary<char, char>();
+                _extendedReplacements[original] = substitute;
+            }
+
             return this;
         }
 
+        private static char[] CreateDefaultTable()
+        {
+            var table = new char[128];
+
+            for (int i = 0; i < table.Length; i++)
+            {
+                table[i] = (char)i;
+            }
+
+            foreach (var pair in DefaultReplacements)
+            {
+                table[pair.Key] = pair.Value;
+            }
+
+            return table;
+        }
+
         private char Transform(char value)
-            => _replacements.TryGetValue(value, out char x) ? x : value;
+        {
+            char[] table = _table;
+
+            if (value < table.Length)
+            {
+                return table[value];
+            }
+
+            return _extendedReplacements != null && _extendedReplacements.TryGetValue(value, out char x) ? x : value;
+        }
     }
 }
