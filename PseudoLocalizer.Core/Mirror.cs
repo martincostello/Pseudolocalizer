@@ -8,6 +8,10 @@
     /// </summary>
     public sealed class Mirror : ITransformer
     {
+        // The maximum number of open HTML tags to search for the one that matches
+        // an end tag before the number of open tags with each name is tracked.
+        private const int MaximumOpenTagsToSearch = 8;
+
         /// <summary>
         /// Gets the singleton instance of <see cref="Mirror"/>.
         /// </summary>
@@ -26,11 +30,21 @@
             }
 
             char[] result = new char[value.Length];
-            int start = result.Length;
 
-            for (int i = 0; i < value.Length; i++)
+            for (int i = 0, j = result.Length - 1; i < value.Length; i++, j--)
             {
-                start = Prepend(result, start, value, ref i);
+                char ch = value[i];
+
+                // Do not reverse the two halves of a surrogate pair, which would make the string invalid
+                if (IsSurrogatePair(value, i))
+                {
+                    result[j] = value[++i];
+                    result[--j] = ch;
+                }
+                else
+                {
+                    result[j] = FlipIfSpecial(ch);
+                }
             }
 
             return new string(result);
@@ -38,130 +52,195 @@
 
         private static string MirrorSlow(string value)
         {
-            // The mirrored string is built up by prepending to what has been built so far,
-            // so the buffer is filled from the end towards the start so that prepending does
-            // not need to move the existing content. The result is the same length as the
-            // input, as each character of the input is written to the output exactly once.
-            char[] result = new char[value.Length];
-            int start = result.Length;
+            // Find the format strings and HTML tags, and which tags open and close each other
+            var tokens = FindTokens(value);
 
-            // The HTML tags that have been opened but not yet closed, innermost last
-            List<OpenTag> openTags = null;
+            if (tokens == null)
+            {
+                return MirrorFast(value);
+            }
+
+            // Mirroring reverses the order of the items within a container, which is either the
+            // whole string or the content of an HTML tag, but does not change the length of any
+            // item. The position of every item in the result can therefore be calculated from
+            // its position in the original string, so each character is written exactly once.
+            char[] result = new char[value.Length];
+
+            // The end of the content of the current container in the original
+            // string and the start of the content of the container in the result.
+            int contentEnd = value.Length;
+            int resultStart = 0;
+
+            Stack<Container> containers = null;
+            int next = 0;
+            int index = 0;
+
+            while (index < value.Length)
+            {
+                if (next == tokens.Count || tokens[next].Index != index)
+                {
+                    char ch = value[index];
+
+                    // Do not reverse the two halves of a surrogate pair, which would make the string invalid
+                    if (IsSurrogatePair(value, index))
+                    {
+                        index += 2;
+                        result[resultStart + contentEnd - index] = ch;
+                        result[resultStart + contentEnd - index + 1] = value[index - 1];
+                    }
+                    else
+                    {
+                        index++;
+                        result[resultStart + contentEnd - index] = FlipIfSpecial(ch);
+                    }
+
+                    continue;
+                }
+
+                var token = tokens[next++];
+                index += token.Length;
+
+                if (token.Type == TokenType.Verbatim)
+                {
+                    // Copy the format string, self-closing tag, or tag which
+                    // was never opened or closed, in left-to-right order.
+                    value.CopyTo(token.Index, result, resultStart + contentEnd - index, token.Length);
+                }
+                else if (token.Type == TokenType.TagStart)
+                {
+                    // Copy the start and end of the tag to either side of where its mirrored content will go
+                    var tagEnd = tokens[token.Partner];
+                    int elementStart = resultStart + contentEnd - (tagEnd.Index + tagEnd.Length);
+
+                    value.CopyTo(token.Index, result, elementStart, token.Length);
+                    value.CopyTo(tagEnd.Index, result, elementStart + tagEnd.Index - token.Index, tagEnd.Length);
+
+                    containers ??= new Stack<Container>();
+                    containers.Push(new Container(contentEnd, resultStart));
+
+                    contentEnd = tagEnd.Index;
+                    resultStart = elementStart + token.Length;
+                }
+                else
+                {
+                    // The end of the tag was copied with its start, so return to its parent
+                    var parent = containers.Pop();
+
+                    contentEnd = parent.ContentEnd;
+                    resultStart = parent.ResultStart;
+                }
+            }
+
+            return new string(result);
+        }
+
+        private static List<Token> FindTokens(string value)
+        {
+            List<Token> tokens = null;
+
+            // The indexes of the tokens for the HTML tags that have been opened but not yet closed, innermost last
+            List<int> openTags = null;
+
+            // The number of tags that are open for each name, which is only used once many tags
+            // are open so that an end tag that does not match any of them can be identified
+            // without searching all of the open tags, which would otherwise be quadratic.
+            Dictionary<string, int> openTagCounts = null;
 
             for (int i = 0; i < value.Length; i++)
             {
-                char ch = value[i];
-                int indexBefore = i;
+                int index = i;
 
-                if (EscapeHelpers.ShouldTransform(value, ch, ref i, out var textType))
+                if (EscapeHelpers.ShouldTransform(value, value[i], ref i, out var textType))
                 {
-                    start = Prepend(result, start, value, ref i);
                     continue;
                 }
 
                 // Transformation should be skipped due to formatting placeholder or HTML
-                int count = i + 1 - indexBefore;
+                int length = i + 1 - index;
+                var type = TokenType.Verbatim;
+
+                tokens ??= new List<Token>();
 
                 if (textType == EscapeHelpers.TextType.HtmlStart)
                 {
-                    // Remember where the content of the tag starts so that the tag can be
-                    // placed around its mirrored content once it is known how it is closed.
-                    openTags ??= new List<OpenTag>();
-                    openTags.Add(new OpenTag(indexBefore, count, start));
+                    // The tag is only treated as the start of a tag once it is closed
+                    openTags ??= new List<int>();
+                    openTags.Add(tokens.Count);
+
+                    tokens.Add(new Token(index, length, type, -1));
+
+                    if (openTagCounts != null)
+                    {
+                        AddOpenTag(openTagCounts, GetTagName(value, index));
+                    }
+                    else if (openTags.Count > MaximumOpenTagsToSearch)
+                    {
+                        openTagCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+                        foreach (int openTag in openTags)
+                        {
+                            AddOpenTag(openTagCounts, GetTagName(value, tokens[openTag].Index));
+                        }
+                    }
+
                     continue;
                 }
 
-                int match = -1;
-
-                if (textType == EscapeHelpers.TextType.HtmlEnd && openTags != null)
+                if (textType == EscapeHelpers.TextType.HtmlEnd && openTags != null && openTags.Count > 0)
                 {
-                    match = FindOpenTag(value, openTags, indexBefore);
+                    int match = FindOpenTag(value, tokens, openTags, openTagCounts, index);
+                    var start = tokens[openTags[match]];
+
+                    tokens[openTags[match]] = new Token(start.Index, start.Length, TokenType.TagStart, tokens.Count);
+                    type = TokenType.TagEnd;
+
+                    // Any tags opened inside the tag being closed were never closed themselves
+                    if (openTagCounts != null)
+                    {
+                        for (int j = openTags.Count - 1; j >= match; j--)
+                        {
+                            openTagCounts[GetTagName(value, tokens[openTags[j]].Index)]--;
+                        }
+                    }
+
+                    openTags.RemoveRange(match, openTags.Count - match);
                 }
 
-                if (match < 0)
-                {
-                    // Add the format string, self-closing tag or end tag that
-                    // was never opened to the start in left-to-right order.
-                    start -= count;
-                    value.CopyTo(indexBefore, result, start, count);
-                    continue;
-                }
-
-                // Any tags opened inside the tag being closed were never closed themselves
-                for (int j = openTags.Count - 1; j > match; j--)
-                {
-                    start = InsertUnclosedTag(result, start, value, openTags[j]);
-                }
-
-                var tag = openTags[match];
-                openTags.RemoveRange(match, openTags.Count - match);
-
-                // Add the tag end as a suffix to the mirrored content of the tag
-                start = Insert(result, start, tag.ContentEnd, value, indexBefore, count);
-
-                // Add the tag start as a prefix to the mirrored content of the tag
-                start -= tag.Length;
-                value.CopyTo(tag.Index, result, start, tag.Length);
+                tokens.Add(new Token(index, length, type, -1));
             }
 
-            if (openTags != null)
+            return tokens;
+        }
+
+        private static void AddOpenTag(Dictionary<string, int> openTagCounts, string name)
+        {
+            openTagCounts.TryGetValue(name, out int count);
+            openTagCounts[name] = count + 1;
+        }
+
+        private static int FindOpenTag(
+            string value,
+            List<Token> tokens,
+            List<int> openTags,
+            Dictionary<string, int> openTagCounts,
+            int endTagIndex)
+        {
+            int innermost = openTags.Count - 1;
+
+            GetTagName(value, endTagIndex, out int nameIndex, out int nameLength);
+
+            if (openTagCounts != null &&
+                (!openTagCounts.TryGetValue(value.Substring(nameIndex, nameLength), out int count) || count < 1))
             {
-                for (int j = openTags.Count - 1; j >= 0; j--)
-                {
-                    start = InsertUnclosedTag(result, start, value, openTags[j]);
-                }
+                // The tags are mismatched, so close the innermost tag
+                return innermost;
             }
 
-            return new string(result, start, result.Length - start);
-        }
-
-        private static int Prepend(char[] buffer, int start, string value, ref int index)
-        {
-            char ch = value[index];
-
-            // Do not reverse the two halves of a surrogate pair, which would make the string invalid
-            if (char.IsHighSurrogate(ch) && index < value.Length - 1 && char.IsLowSurrogate(value[index + 1]))
+            for (int i = innermost; i >= 0; i--)
             {
-                buffer[--start] = value[++index];
-                buffer[--start] = ch;
-            }
-            else
-            {
-                buffer[--start] = FlipIfSpecial(ch);
-            }
+                GetTagName(value, tokens[openTags[i]].Index, out int openNameIndex, out int openNameLength);
 
-            return start;
-        }
-
-        private static int Insert(char[] buffer, int start, int end, string value, int index, int count)
-        {
-            // Move the content written to the buffer before the specified
-            // end to make space to add the text immediately after it.
-            Array.Copy(buffer, start, buffer, start - count, end - start);
-            value.CopyTo(index, buffer, end - count, count);
-
-            return start - count;
-        }
-
-        private static int InsertUnclosedTag(char[] buffer, int start, string value, OpenTag tag)
-        {
-            // A tag that is never closed (e.g. "<br>") has no content, so the text that
-            // came after it in the original string comes before it once it is mirrored.
-            return Insert(buffer, start, tag.ContentEnd, value, tag.Index, tag.Length);
-        }
-
-        private static int FindOpenTag(string value, List<OpenTag> openTags, int endTagIndex)
-        {
-            // Skip the "</" to get the name of the tag being closed
-            int nameIndex = endTagIndex + 2;
-            int nameLength = GetTagNameLength(value, nameIndex);
-
-            for (int i = openTags.Count - 1; i >= 0; i--)
-            {
-                // Skip the "<" to get the name of the tag that was opened
-                int openNameIndex = openTags[i].Index + 1;
-
-                if (GetTagNameLength(value, openNameIndex) == nameLength &&
+                if (openNameLength == nameLength &&
                     string.Compare(value, openNameIndex, value, nameIndex, nameLength, StringComparison.OrdinalIgnoreCase) == 0)
                 {
                     return i;
@@ -169,11 +248,25 @@
             }
 
             // The tags are mismatched, so close the innermost tag
-            return openTags.Count - 1;
+            return innermost;
         }
 
-        private static int GetTagNameLength(string value, int index)
+        private static string GetTagName(string value, int tagIndex)
         {
+            GetTagName(value, tagIndex, out int index, out int length);
+            return value.Substring(index, length);
+        }
+
+        private static void GetTagName(string value, int tagIndex, out int index, out int length)
+        {
+            // Skip the "<" or "</" to get the name of the tag
+            index = tagIndex + 1;
+
+            if (index < value.Length && value[index] == '/')
+            {
+                index++;
+            }
+
             int end = index;
 
             while (end < value.Length)
@@ -188,8 +281,11 @@
                 end++;
             }
 
-            return end - index;
+            length = end - index;
         }
+
+        private static bool IsSurrogatePair(string value, int index)
+            => char.IsHighSurrogate(value[index]) && index < value.Length - 1 && char.IsLowSurrogate(value[index + 1]);
 
         private static char FlipIfSpecial(char ch)
         {
@@ -205,23 +301,49 @@
             };
         }
 
-        private readonly struct OpenTag
+        private enum TokenType
         {
-            public OpenTag(int index, int length, int contentEnd)
+            Verbatim = 0,
+            TagStart,
+            TagEnd,
+        }
+
+        private readonly struct Container
+        {
+            public Container(int contentEnd, int resultStart)
+            {
+                ContentEnd = contentEnd;
+                ResultStart = resultStart;
+            }
+
+            // The index of the end of the container's content in the original string.
+            public int ContentEnd { get; }
+
+            // The index of the start of the container's content in the result.
+            public int ResultStart { get; }
+        }
+
+        private readonly struct Token
+        {
+            public Token(int index, int length, TokenType type, int partner)
             {
                 Index = index;
                 Length = length;
-                ContentEnd = contentEnd;
+                Type = type;
+                Partner = partner;
             }
 
-            // The index of the tag in the original string.
+            // The index of the token in the original string.
             public int Index { get; }
 
-            // The length of the tag in the original string.
+            // The length of the token in the original string.
             public int Length { get; }
 
-            // The index in the buffer of the end of the tag's mirrored content.
-            public int ContentEnd { get; }
+            // The type of the token.
+            public TokenType Type { get; }
+
+            // The index of the token for the end of the tag if this is the start of a tag.
+            public int Partner { get; }
         }
     }
 }

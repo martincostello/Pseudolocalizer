@@ -71,9 +71,35 @@
         [TestCase("<b>a<br/>b</b>", "<b>b<br/>a</b>")]
         [TestCase("<B>ab</b> c", "c <B>ba</b>")]
         [TestCase("<div class=\"x\">ab {0}</div>", "<div class=\"x\">{0} ba</div>")]
+        [TestCase("<a><b><c><d><e><f><g><h><i><j>x</c>", "<c>x<j><i><h><g><f><e><d></c><b><a>")]
+        [TestCase("<a><b><c><d><e><f><g><h><i><j>x</z>y</C>", "<c>y<j>x</z><i><h><g><f><e><d></C><b><a>")]
         public void TestMirrorDoesNotBreakNestedHtml(string value, string expected)
         {
             Assert.That(Mirror.Instance.Transform(value), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void TestMirrorManyHtmlTags()
+        {
+            const int Count = 5_000;
+
+            string Repeat(string text)
+                => string.Concat(System.Linq.Enumerable.Repeat(text, Count));
+
+            // Tags that are never closed
+            Assert.That(Mirror.Instance.Transform(Repeat("<br>") + "ab"), Is.EqualTo("ba" + Repeat("<br>")));
+
+            // Tags that are never closed inside a tag that is
+            Assert.That(Mirror.Instance.Transform("<p>" + Repeat("<br>") + "ab</p>"), Is.EqualTo("<p>ba" + Repeat("<br>") + "</p>"));
+
+            // Deeply nested tags
+            Assert.That(Mirror.Instance.Transform(Repeat("<b>") + "ab" + Repeat("</b>")), Is.EqualTo(Repeat("<b>") + "ba" + Repeat("</b>")));
+
+            // Tags that are mismatched
+            Assert.That(Mirror.Instance.Transform(Repeat("<b>") + "ab" + Repeat("</i>")), Is.EqualTo(Repeat("<b>") + "ba" + Repeat("</i>")));
+
+            // Many sibling tags
+            Assert.That(Mirror.Instance.Transform(Repeat("<b>ab</b>")), Is.EqualTo(Repeat("<b>ba</b>")));
         }
 
         [Test]
