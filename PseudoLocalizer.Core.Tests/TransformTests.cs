@@ -51,12 +51,37 @@
             string value = "(" + new string('a', 10_000) + "b" + suffix;
             string expected = suffix + "b" + new string('a', 10_000) + ")";
 
-            // An unclosed HTML tag is not included in the output
-            if (suffix == "<b>")
-            {
-                expected = expected.Substring(suffix.Length);
-            }
+            Assert.That(Mirror.Instance.Transform(value), Is.EqualTo(expected));
+        }
 
+        [Test]
+        [TestCase("a <br> b", "b <br> a")]
+        [TestCase("<br>", "<br>")]
+        [TestCase("Hello <name>, welcome", "emoclew ,<name> olleH")]
+        [TestCase("<p>a<br>b</p>", "<p>b<br>a</p>")]
+        [TestCase("<p>a<br>b", "b<br>a<p>")]
+        public void TestMirrorDoesNotRemoveUnclosedHtmlTags(string value, string expected)
+        {
+            Assert.That(Mirror.Instance.Transform(value), Is.EqualTo(expected));
+        }
+
+        [Test]
+        [TestCase("<b>ab <i>cd</i> ef</b>", "<b>fe <i>dc</i> ba</b>")]
+        [TestCase("<b><i>x</i></b>", "<b><i>x</i></b>")]
+        [TestCase("<b>a<br/>b</b>", "<b>b<br/>a</b>")]
+        [TestCase("<B>ab</b> c", "c <B>ba</b>")]
+        [TestCase("<div class=\"x\">ab {0}</div>", "<div class=\"x\">{0} ba</div>")]
+        public void TestMirrorDoesNotBreakNestedHtml(string value, string expected)
+        {
+            Assert.That(Mirror.Instance.Transform(value), Is.EqualTo(expected));
+        }
+
+        [Test]
+        [TestCase("a\ud83d\ude00b", "b\ud83d\ude00a")]
+        [TestCase("\ud83d\ude00\ud83d\ude01", "\ud83d\ude01\ud83d\ude00")]
+        [TestCase("<b>\ud83d\ude00!</b> {0}", "{0} <b>!\ud83d\ude00</b>")]
+        public void TestMirrorDoesNotBreakSurrogatePairs(string value, string expected)
+        {
             Assert.That(Mirror.Instance.Transform(value), Is.EqualTo(expected));
         }
 

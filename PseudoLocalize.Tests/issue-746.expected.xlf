@@ -4,11 +4,12 @@
     <body>
       <trans-unit id="4073447834559685449" datatype="html">
         <source>All (<x id="INTERPOLATION" equiv-text="{{ numberOfItemsInFilterDropdown }}" />)</source>
+        <target>[Åļļẋ (ẋ<x id="INTERPOLATION" equiv-text="{{ numberOfItemsInFilterDropdown }}" />)ẋ]</target>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/workspace/workspace.component.html</context>
           <context context-type="linenumber">55,56</context>
         </context-group>
-      <target>[Åļļẋ (ẋ<x id="INTERPOLATION" equiv-text="{{ numberOfItemsInFilterDropdown }}" />)ẋ]</target></trans-unit>
+      </trans-unit>
     </body>
   </file>
 </xliff>

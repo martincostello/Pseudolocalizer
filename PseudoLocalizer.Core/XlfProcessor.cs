@@ -2,6 +2,7 @@
 {
     using System;
     using System.Collections.Generic;
+    using System.Globalization;
     using System.Runtime.CompilerServices;
     using System.Text;
     using System.Xml;
@@ -11,9 +12,9 @@
     /// </summary>
     public sealed class XlfProcessor : XmlProcessor
     {
-        // Use a high base index for the placeholders used for inline elements
-        // to avoid collisions with real format strings in the text.
-        private const int PlaceholderBase = 10_000;
+        // The minimum number of digits used for the index of an inline element in its
+        // placeholder, so that the placeholders do not collide with real format strings.
+        private const int MinimumPlaceholderDigits = 4;
 
         // The versions are held weakly so that the processor does not keep every
         // document it has ever processed, and all of their nodes, alive in memory.
@@ -156,29 +157,33 @@
 
             return TransformSourceToTarget(
                 FindChildElement(node, "source", namespaceUri),
-                FindChildElement(node, "target", namespaceUri),
-                node);
+                FindChildElement(node, "target", namespaceUri));
         }
 
         private bool Visit20(XmlNode node)
         {
-            // Equivalent to the XPath queries "x:segment/x:source" and "x:segment/x:target", but
-            // without the cost of parsing and evaluating two XPath expressions for every unit.
             string namespaceUri = node.OwnerDocument.DocumentElement.NamespaceURI;
+            bool modified = false;
 
-            return TransformSourceToTarget(
-                FindSegmentChildElement(node, "source", namespaceUri),
-                FindSegmentChildElement(node, "target", namespaceUri),
-                node);
+            // A unit may contain many segments, each of which has its own source and target
+            for (var child = node.FirstChild; child != null; child = child.NextSibling)
+            {
+                if (IsElement(child, "segment", namespaceUri))
+                {
+                    modified |= TransformSourceToTarget(
+                        FindChildElement(child, "source", namespaceUri),
+                        FindChildElement(child, "target", namespaceUri));
+                }
+            }
+
+            return modified;
         }
 
         private static XmlNode FindChildElement(XmlNode parent, string localName, string namespaceUri)
         {
             for (var child = parent.FirstChild; child != null; child = child.NextSibling)
             {
-                if (child.NodeType == XmlNodeType.Element &&
-                    string.Equals(child.LocalName, localName, StringComparison.Ordinal) &&
-                    string.Equals(child.NamespaceURI, namespaceUri, StringComparison.Ordinal))
+                if (IsElement(child, localName, namespaceUri))
                 {
                     return child;
                 }
@@ -187,84 +192,131 @@
             return null;
         }
 
-        private static XmlNode FindSegmentChildElement(XmlNode unit, string localName, string namespaceUri)
+        private static bool IsElement(XmlNode node, string localName, string namespaceUri)
         {
-            for (var child = unit.FirstChild; child != null; child = child.NextSibling)
-            {
-                if (child.NodeType == XmlNodeType.Element &&
-                    string.Equals(child.LocalName, "segment", StringComparison.Ordinal) &&
-                    string.Equals(child.NamespaceURI, namespaceUri, StringComparison.Ordinal))
-                {
-                    var result = FindChildElement(child, localName, namespaceUri);
+            return node.NodeType == XmlNodeType.Element &&
+                   string.Equals(node.LocalName, localName, StringComparison.Ordinal) &&
+                   string.Equals(node.NamespaceURI, namespaceUri, StringComparison.Ordinal);
+        }
 
-                    if (result != null)
-                    {
-                        return result;
-                    }
+        private static XmlElement CreateTargetElement(XmlNode source)
+        {
+            var document = source.OwnerDocument;
+            var parent = source.ParentNode;
+            string namespaceUri = document.DocumentElement.NamespaceURI;
+
+            // The target must be a sibling of the source and come after it, and
+            // for XLIFF 1.2 after its segmented equivalent if there is one, but
+            // before any other elements, such as notes, for the file to be valid.
+            XmlNode previous = source;
+
+            for (var sibling = source.NextSibling; sibling != null; sibling = sibling.NextSibling)
+            {
+                if (IsElement(sibling, "seg-source", namespaceUri))
+                {
+                    previous = sibling;
+                    break;
                 }
             }
 
-            return null;
-        }
+            var newTarget = document.CreateElement("target", namespaceUri);
+            parent.InsertAfter(newTarget, previous);
 
-        private static XmlElement CreateTargetElement(XmlNode parent)
-        {
-            var document = parent.OwnerDocument;
-            var newTarget = document.CreateElement("target", document.DocumentElement.NamespaceURI);
-            parent.AppendChild(newTarget);
+            // Indent the target in the same way as the source
+            var whitespace = source.PreviousSibling;
+
+            if (whitespace != null &&
+                (whitespace.NodeType == XmlNodeType.Whitespace || whitespace.NodeType == XmlNodeType.SignificantWhitespace))
+            {
+                parent.InsertBefore(whitespace.CloneNode(deep: false), newTarget);
+            }
+
             return newTarget;
         }
 
         private static bool IsText(XmlNode node)
             => node.NodeType == XmlNodeType.Text || node.NodeType == XmlNodeType.SignificantWhitespace;
 
-        private static bool TryParsePlaceholder(string value, int index, int count, out int inlineIndex, out int length)
+        private static int GetPlaceholderDigits(XmlNode source, int count)
         {
-            // Matches "{N}" at the specified index where N is the canonical decimal
-            // representation of an integer in the range used for the inline elements.
-            const int MaxDigits = 10;
+            // The placeholder for an inline element is "{1N}", where N is the index of the
+            // element padded with zeros to a fixed number of digits. Using more digits than
+            // any number that follows a brace in the text ensures that a placeholder is never
+            // the same as text that is already present, such as a format string like "{0}".
+            int digits = MinimumPlaceholderDigits;
 
+            // Ensure that there are enough digits for the index of every inline element
+            for (long limit = 10_000; limit < count; limit *= 10)
+            {
+                digits++;
+            }
+
+            for (var child = source.FirstChild; child != null; child = child.NextSibling)
+            {
+                if (!IsText(child))
+                {
+                    continue;
+                }
+
+                string text = child.Value;
+                int index = 0;
+
+                while ((index = text.IndexOf('{', index)) >= 0)
+                {
+                    int start = ++index;
+
+                    while (index < text.Length && IsDigit(text[index]))
+                    {
+                        index++;
+                    }
+
+                    digits = Math.Max(digits, index - start);
+                }
+            }
+
+            return digits;
+        }
+
+        private static bool IsDigit(char ch)
+            => ch >= '0' && ch <= '9';
+
+        private static bool TryParsePlaceholder(string value, int index, int digits, int count, out int inlineIndex)
+        {
+            // Matches "{1N}" at the specified index, where N is the index of
+            // an inline element padded with zeros to the specified number of digits.
             inlineIndex = -1;
-            length = 0;
 
-            long number = 0;
-            int i = index + 1;
+            int end = index + digits + 2;
 
-            for (; i < value.Length && i - index <= MaxDigits; i++)
+            if (end >= value.Length || value[index + 1] != '1' || value[end] != '}')
+            {
+                return false;
+            }
+
+            int number = 0;
+
+            for (int i = index + 2; i < end; i++)
             {
                 char ch = value[i];
 
-                if (ch < '0' || ch > '9')
+                if (!IsDigit(ch))
                 {
-                    break;
+                    return false;
                 }
 
                 number = (number * 10) + (ch - '0');
+
+                if (number >= count)
+                {
+                    return false;
+                }
             }
 
-            // The base index is not zero, so a placeholder never has a leading zero
-            if (i == index + 1 || i >= value.Length || value[i] != '}' || value[index + 1] == '0')
-            {
-                return false;
-            }
-
-            number -= PlaceholderBase;
-
-            if (number < 0 || number >= count)
-            {
-                return false;
-            }
-
-            inlineIndex = (int)number;
-            length = i + 1 - index;
-
+            inlineIndex = number;
             return true;
         }
 
-        private bool TransformSourceToTarget(
-            XmlNode source,
-            XmlNode existingTarget,
-            XmlNode targetParent)
+        private bool TransformSourceToTarget(XmlNode source, XmlNode existingTarget)
         {
             if (source == null || source.NodeType != XmlNodeType.Element)
             {
@@ -285,16 +337,13 @@
 
             if (inlineNodes != null)
             {
-                return TransformWithInlineElements(source, existingTarget, targetParent, inlineNodes);
+                return TransformWithInlineElements(source, existingTarget, inlineNodes);
             }
 
-            return TransformTextOnly(source, existingTarget, targetParent);
+            return TransformTextOnly(source, existingTarget);
         }
 
-        private bool TransformTextOnly(
-            XmlNode source,
-            XmlNode existingTarget,
-            XmlNode targetParent)
+        private bool TransformTextOnly(XmlNode source, XmlNode existingTarget)
         {
             var original = source.InnerText;
             var transformed = Transform(original);
@@ -304,7 +353,7 @@
                 return false;
             }
 
-            var target = existingTarget ?? CreateTargetElement(targetParent);
+            var target = existingTarget ?? CreateTargetElement(source);
 
             target.Attributes["state"]?.Value = "translated";
             target.InnerText = transformed;
@@ -314,13 +363,14 @@
         private bool TransformWithInlineElements(
             XmlNode source,
             XmlNode existingTarget,
-            XmlNode targetParent,
             List<XmlNode> inlineNodes)
         {
             var document = source.OwnerDocument;
 
             // Build a combined string with format-string placeholders for inline elements.
             // Placeholders use {N} syntax which EscapeHelpers preserves through all transforms.
+            int digits = GetPlaceholderDigits(source, inlineNodes.Count);
+
             var combined = new StringBuilder();
             int inlineIndex = 0;
 
@@ -332,7 +382,10 @@
                 }
                 else
                 {
-                    combined.Append('{').Append(PlaceholderBase + inlineIndex).Append('}');
+                    combined
+                        .Append("{1")
+                        .Append(inlineIndex.ToString(CultureInfo.InvariantCulture).PadLeft(digits, '0'))
+                        .Append('}');
                     inlineIndex++;
                 }
             }
@@ -345,7 +398,7 @@
                 return false;
             }
 
-            var target = existingTarget ?? CreateTargetElement(targetParent);
+            var target = existingTarget ?? CreateTargetElement(source);
             target.Attributes["state"]?.Value = "translated";
 
             // Clear existing children (preserving element attributes)
@@ -361,7 +414,7 @@
 
             while ((index = transformedCombined.IndexOf('{', index)) >= 0)
             {
-                if (!TryParsePlaceholder(transformedCombined, index, inlineNodes.Count, out int nodeIndex, out int length))
+                if (!TryParsePlaceholder(transformedCombined, index, digits, inlineNodes.Count, out int nodeIndex))
                 {
                     index++;
                     continue;
@@ -374,7 +427,7 @@
 
                 target.AppendChild(inlineNodes[nodeIndex].CloneNode(deep: true));
 
-                index += length;
+                index += digits + 3;
                 textStart = index;
             }
 
