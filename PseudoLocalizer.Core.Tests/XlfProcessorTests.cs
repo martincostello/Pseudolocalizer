@@ -199,6 +199,92 @@
             }
         }
 
+        [Test]
+        public void ShouldAddTheTargetAfterTheSourceForXliff12()
+        {
+            const string Input =
+                "<xliff xmlns=\"urn:oasis:names:tc:xliff:document:1.2\" version=\"1.2\">" +
+                "<file source-language=\"en\" target-language=\"de\" datatype=\"plaintext\" original=\"x\"><body>" +
+                "<trans-unit id=\"1\"><source>One</source><note>A note</note></trans-unit>" +
+                "<trans-unit id=\"2\"><source>Two</source><seg-source><mrk mtype=\"seg\" mid=\"1\">Two</mrk></seg-source><note>A note</note></trans-unit>" +
+                "<trans-unit id=\"3\">\n  <source>Three</source>\n  <note>A note</note>\n</trans-unit>" +
+                "</body></file></xliff>";
+
+            var processor = new XlfProcessor();
+            processor.TransformString += (_, e) => e.Value = Brackets.Instance.Transform(e.Value);
+
+            string transformed = Transform(processor, Input);
+
+            Assert.That(transformed, Does.Contain("<source>One</source><target>[One]</target><note>A note</note>"));
+            Assert.That(transformed, Does.Contain("</seg-source><target>[Two]</target><note>A note</note>"));
+            Assert.That(transformed, Does.Match(@"\n  <source>Three</source>\r?\n  <target>\[Three\]</target>\r?\n  <note>A note</note>\r?\n</trans-unit>"));
+        }
+
+        [Test]
+        public void ShouldAddTheTargetToEverySegmentForXliff20()
+        {
+            const string Input =
+                "<xliff xmlns=\"urn:oasis:names:tc:xliff:document:2.0\" version=\"2.0\" srcLang=\"en\" trgLang=\"de\">" +
+                "<file id=\"f\"><unit id=\"1\">" +
+                "<segment><source>One</source></segment>" +
+                "<segment><source>Two</source><target>Zwei</target></segment>" +
+                "<segment><source>Three</source></segment>" +
+                "</unit></file></xliff>";
+
+            var processor = new XlfProcessor();
+            processor.TransformString += (_, e) => e.Value = Brackets.Instance.Transform(e.Value);
+
+            string transformed = Transform(processor, Input);
+
+            Assert.That(
+                transformed,
+                Does.Contain(
+                    "<unit id=\"1\">" +
+                    "<segment><source>One</source><target>[One]</target></segment>" +
+                    "<segment><source>Two</source><target>[Two]</target></segment>" +
+                    "<segment><source>Three</source><target>[Three]</target></segment>" +
+                    "</unit>"));
+        }
+
+        [Test]
+        [TestCase("Value {10000} <x id=\"a\"/> and {10001}", "[Value {10000} <x id=\"a\" /> and {10001}]")]
+        [TestCase("<x id=\"a\"/>{123456}<x id=\"b\"/>{1000000}", "[<x id=\"a\" />{123456}<x id=\"b\" />{1000000}]")]
+        [TestCase("<x id=\"a\"/>{10001}<x id=\"b\"/>{10003}<x id=\"c\"/>{10007}", "[<x id=\"a\" />{10001}<x id=\"b\" />{10003}<x id=\"c\" />{10007}]")]
+        [TestCase("{10002}{10001}{10000}<x id=\"a\"/>{010003}{10003", "[{10002}{10001}{10000}<x id=\"a\" />{010003}{10003]")]
+        [TestCase("{1000000000000000000}<x id=\"a\"/>{99999999999999999999999999999999}", "[{1000000000000000000}<x id=\"a\" />{99999999999999999999999999999999}]")]
+        public void ShouldNotReplaceTextThatLooksLikeAnInlineElementPlaceholder(string source, string expected)
+        {
+            string input =
+                "<xliff xmlns=\"urn:oasis:names:tc:xliff:document:1.2\" version=\"1.2\">" +
+                "<file source-language=\"en\" target-language=\"de\" datatype=\"plaintext\" original=\"x\"><body>" +
+                "<trans-unit id=\"1\"><source>" + source + "</source></trans-unit>" +
+                "</body></file></xliff>";
+
+            var processor = new XlfProcessor();
+            processor.TransformString += (_, e) => e.Value = Brackets.Instance.Transform(e.Value);
+
+            string transformed = Transform(processor, input);
+
+            Assert.That(transformed, Does.Contain("<target>" + expected + "</target>"));
+        }
+
+        [Test]
+        public void ShouldMirrorStringsContainingSurrogatePairs()
+        {
+            const string Input =
+                "<xliff xmlns=\"urn:oasis:names:tc:xliff:document:1.2\" version=\"1.2\">" +
+                "<file source-language=\"en\" target-language=\"de\" datatype=\"plaintext\" original=\"x\"><body>" +
+                "<trans-unit id=\"1\"><source>Hi \ud83d\ude00</source></trans-unit>" +
+                "</body></file></xliff>";
+
+            var processor = new XlfProcessor();
+            processor.TransformString += (_, e) => e.Value = Mirror.Instance.Transform(e.Value);
+
+            string transformed = Transform(processor, Input);
+
+            Assert.That(transformed, Does.Contain("<target>\ud83d\ude00 iH</target>"));
+        }
+
         private static string Transform(XlfProcessor processor, string xml)
         {
             using var inputStream = new MemoryStream(Encoding.UTF8.GetBytes(xml));

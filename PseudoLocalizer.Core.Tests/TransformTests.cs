@@ -51,12 +51,63 @@
             string value = "(" + new string('a', 10_000) + "b" + suffix;
             string expected = suffix + "b" + new string('a', 10_000) + ")";
 
-            // An unclosed HTML tag is not included in the output
-            if (suffix == "<b>")
-            {
-                expected = expected.Substring(suffix.Length);
-            }
+            Assert.That(Mirror.Instance.Transform(value), Is.EqualTo(expected));
+        }
 
+        [Test]
+        [TestCase("a <br> b", "b <br> a")]
+        [TestCase("<br>", "<br>")]
+        [TestCase("Hello <name>, welcome", "emoclew ,<name> olleH")]
+        [TestCase("<p>a<br>b</p>", "<p>b<br>a</p>")]
+        [TestCase("<p>a<br>b", "b<br>a<p>")]
+        public void TestMirrorDoesNotRemoveUnclosedHtmlTags(string value, string expected)
+        {
+            Assert.That(Mirror.Instance.Transform(value), Is.EqualTo(expected));
+        }
+
+        [Test]
+        [TestCase("<b>ab <i>cd</i> ef</b>", "<b>fe <i>dc</i> ba</b>")]
+        [TestCase("<b><i>x</i></b>", "<b><i>x</i></b>")]
+        [TestCase("<b>a<br/>b</b>", "<b>b<br/>a</b>")]
+        [TestCase("<B>ab</b> c", "c <B>ba</b>")]
+        [TestCase("<div class=\"x\">ab {0}</div>", "<div class=\"x\">{0} ba</div>")]
+        [TestCase("<a><b><c><d><e><f><g><h><i><j>x</c>", "<c>x<j><i><h><g><f><e><d></c><b><a>")]
+        [TestCase("<a><b><c><d><e><f><g><h><i><j>x</z>y</C>", "<c>y<j>x</z><i><h><g><f><e><d></C><b><a>")]
+        public void TestMirrorDoesNotBreakNestedHtml(string value, string expected)
+        {
+            Assert.That(Mirror.Instance.Transform(value), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void TestMirrorManyHtmlTags()
+        {
+            const int Count = 5_000;
+
+            string Repeat(string text)
+                => string.Concat(System.Linq.Enumerable.Repeat(text, Count));
+
+            // Tags that are never closed
+            Assert.That(Mirror.Instance.Transform(Repeat("<br>") + "ab"), Is.EqualTo("ba" + Repeat("<br>")));
+
+            // Tags that are never closed inside a tag that is
+            Assert.That(Mirror.Instance.Transform("<p>" + Repeat("<br>") + "ab</p>"), Is.EqualTo("<p>ba" + Repeat("<br>") + "</p>"));
+
+            // Deeply nested tags
+            Assert.That(Mirror.Instance.Transform(Repeat("<b>") + "ab" + Repeat("</b>")), Is.EqualTo(Repeat("<b>") + "ba" + Repeat("</b>")));
+
+            // Tags that are mismatched
+            Assert.That(Mirror.Instance.Transform(Repeat("<b>") + "ab" + Repeat("</i>")), Is.EqualTo(Repeat("<b>") + "ba" + Repeat("</i>")));
+
+            // Many sibling tags
+            Assert.That(Mirror.Instance.Transform(Repeat("<b>ab</b>")), Is.EqualTo(Repeat("<b>ba</b>")));
+        }
+
+        [Test]
+        [TestCase("a\ud83d\ude00b", "b\ud83d\ude00a")]
+        [TestCase("\ud83d\ude00\ud83d\ude01", "\ud83d\ude01\ud83d\ude00")]
+        [TestCase("<b>\ud83d\ude00!</b> {0}", "{0} <b>!\ud83d\ude00</b>")]
+        public void TestMirrorDoesNotBreakSurrogatePairs(string value, string expected)
+        {
             Assert.That(Mirror.Instance.Transform(value), Is.EqualTo(expected));
         }
 
