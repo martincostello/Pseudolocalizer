@@ -12,9 +12,13 @@
     /// </summary>
     public sealed class XlfProcessor : XmlProcessor
     {
-        // The minimum number of digits used for the index of an inline element in its
-        // placeholder, so that the placeholders do not collide with real format strings.
-        private const int MinimumPlaceholderDigits = 4;
+        // Use a high base index for the placeholders used for inline elements
+        // to avoid collisions with real format strings in the text.
+        private const long MinimumPlaceholderBase = 10_000;
+
+        // The maximum number of digits of a number in the text which is considered when
+        // choosing the placeholders, which is more than any placeholder can ever have.
+        private const int MaximumPlaceholderDigits = 18;
 
         // The versions are held weakly so that the processor does not keep every
         // document it has ever processed, and all of their nodes, alive in memory.
@@ -237,19 +241,13 @@
         private static bool IsText(XmlNode node)
             => node.NodeType == XmlNodeType.Text || node.NodeType == XmlNodeType.SignificantWhitespace;
 
-        private static int GetPlaceholderDigits(XmlNode source, int count)
+        private static long GetPlaceholderBase(XmlNode source, int count)
         {
-            // The placeholder for an inline element is "{1N}", where N is the index of the
-            // element padded with zeros to a fixed number of digits. Using more digits than
-            // any number that follows a brace in the text ensures that a placeholder is never
-            // the same as text that is already present, such as a format string like "{0}".
-            int digits = MinimumPlaceholderDigits;
-
-            // Ensure that there are enough digits for the index of every inline element
-            for (long limit = 10_000; limit < count; limit *= 10)
-            {
-                digits++;
-            }
+            // The placeholder for an inline element is "{N}", where N is the index of the element
+            // added to a base index. Find any text that could be the same as a placeholder, such
+            // as "{10000}", so that a base index can be chosen where none of the placeholders
+            // for the inline elements are the same as text that is already present.
+            List<long> numbers = null;
 
             for (var child = source.FirstChild; child != null; child = child.NextSibling)
             {
@@ -263,56 +261,102 @@
 
                 while ((index = text.IndexOf('{', index)) >= 0)
                 {
-                    int start = ++index;
+                    if (TryParseNumber(text, index, out long number, out int length))
+                    {
+                        if (number >= MinimumPlaceholderBase)
+                        {
+                            numbers ??= new List<long>();
+                            numbers.Add(number);
+                        }
 
-                    while (index < text.Length && IsDigit(text[index]))
+                        index += length;
+                    }
+                    else
                     {
                         index++;
                     }
-
-                    digits = Math.Max(digits, index - start);
                 }
             }
 
-            return digits;
+            long placeholderBase = MinimumPlaceholderBase;
+
+            if (numbers != null)
+            {
+                numbers.Sort();
+
+                // Move the range of indexes used for the placeholders
+                // past each number in the text that is within it.
+                foreach (long number in numbers)
+                {
+                    if (number >= placeholderBase + count)
+                    {
+                        break;
+                    }
+
+                    if (number >= placeholderBase)
+                    {
+                        placeholderBase = number + 1;
+                    }
+                }
+            }
+
+            return placeholderBase;
         }
 
-        private static bool IsDigit(char ch)
-            => ch >= '0' && ch <= '9';
-
-        private static bool TryParsePlaceholder(string value, int index, int digits, int count, out int inlineIndex)
+        private static bool TryParseNumber(string value, int index, out long number, out int length)
         {
-            // Matches "{1N}" at the specified index, where N is the index of
-            // an inline element padded with zeros to the specified number of digits.
-            inlineIndex = -1;
+            // Matches "{N}" at the specified index, where N is the canonical decimal
+            // representation of an integer that is short enough to be a placeholder.
+            number = 0;
+            length = 0;
 
-            int end = index + digits + 2;
+            int i = index + 1;
 
-            if (end >= value.Length || value[index + 1] != '1' || value[end] != '}')
+            for (; i < value.Length && i - index <= MaximumPlaceholderDigits; i++)
+            {
+                char ch = value[i];
+
+                if (ch < '0' || ch > '9')
+                {
+                    break;
+                }
+
+                number = (number * 10) + (ch - '0');
+            }
+
+            // The base index is not zero, so a placeholder never has a leading zero
+            if (i == index + 1 || i >= value.Length || value[i] != '}' || value[index + 1] == '0')
             {
                 return false;
             }
 
-            int number = 0;
+            length = i + 1 - index;
+            return true;
+        }
 
-            for (int i = index + 2; i < end; i++)
+        private static bool TryParsePlaceholder(
+            string value,
+            int index,
+            long placeholderBase,
+            int count,
+            out int inlineIndex,
+            out int length)
+        {
+            inlineIndex = -1;
+
+            if (!TryParseNumber(value, index, out long number, out length))
             {
-                char ch = value[i];
-
-                if (!IsDigit(ch))
-                {
-                    return false;
-                }
-
-                number = (number * 10) + (ch - '0');
-
-                if (number >= count)
-                {
-                    return false;
-                }
+                return false;
             }
 
-            inlineIndex = number;
+            number -= placeholderBase;
+
+            if (number < 0 || number >= count)
+            {
+                return false;
+            }
+
+            inlineIndex = (int)number;
             return true;
         }
 
@@ -369,7 +413,7 @@
 
             // Build a combined string with format-string placeholders for inline elements.
             // Placeholders use {N} syntax which EscapeHelpers preserves through all transforms.
-            int digits = GetPlaceholderDigits(source, inlineNodes.Count);
+            long placeholderBase = GetPlaceholderBase(source, inlineNodes.Count);
 
             var combined = new StringBuilder();
             int inlineIndex = 0;
@@ -383,8 +427,8 @@
                 else
                 {
                     combined
-                        .Append("{1")
-                        .Append(inlineIndex.ToString(CultureInfo.InvariantCulture).PadLeft(digits, '0'))
+                        .Append('{')
+                        .Append((placeholderBase + inlineIndex).ToString(CultureInfo.InvariantCulture))
                         .Append('}');
                     inlineIndex++;
                 }
@@ -414,7 +458,7 @@
 
             while ((index = transformedCombined.IndexOf('{', index)) >= 0)
             {
-                if (!TryParsePlaceholder(transformedCombined, index, digits, inlineNodes.Count, out int nodeIndex))
+                if (!TryParsePlaceholder(transformedCombined, index, placeholderBase, inlineNodes.Count, out int nodeIndex, out int length))
                 {
                     index++;
                     continue;
@@ -427,7 +471,7 @@
 
                 target.AppendChild(inlineNodes[nodeIndex].CloneNode(deep: true));
 
-                index += digits + 3;
+                index += length;
                 textStart = index;
             }
 

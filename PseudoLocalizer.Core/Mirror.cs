@@ -71,7 +71,7 @@
             int contentEnd = value.Length;
             int resultStart = 0;
 
-            Stack<Container> containers = null;
+            var containers = new Stack<Container>();
             int next = 0;
             int index = 0;
 
@@ -115,7 +115,6 @@
                     value.CopyTo(token.Index, result, elementStart, token.Length);
                     value.CopyTo(tagEnd.Index, result, elementStart + tagEnd.Index - token.Index, tagEnd.Length);
 
-                    containers ??= new Stack<Container>();
                     containers.Push(new Container(contentEnd, resultStart));
 
                     contentEnd = tagEnd.Index;

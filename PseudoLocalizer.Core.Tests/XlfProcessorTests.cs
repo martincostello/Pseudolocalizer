@@ -249,6 +249,9 @@
         [Test]
         [TestCase("Value {10000} <x id=\"a\"/> and {10001}", "[Value {10000} <x id=\"a\" /> and {10001}]")]
         [TestCase("<x id=\"a\"/>{123456}<x id=\"b\"/>{1000000}", "[<x id=\"a\" />{123456}<x id=\"b\" />{1000000}]")]
+        [TestCase("<x id=\"a\"/>{10001}<x id=\"b\"/>{10003}<x id=\"c\"/>{10007}", "[<x id=\"a\" />{10001}<x id=\"b\" />{10003}<x id=\"c\" />{10007}]")]
+        [TestCase("{10002}{10001}{10000}<x id=\"a\"/>{010003}{10003", "[{10002}{10001}{10000}<x id=\"a\" />{010003}{10003]")]
+        [TestCase("{1000000000000000000}<x id=\"a\"/>{99999999999999999999999999999999}", "[{1000000000000000000}<x id=\"a\" />{99999999999999999999999999999999}]")]
         public void ShouldNotReplaceTextThatLooksLikeAnInlineElementPlaceholder(string source, string expected)
         {
             string input =
